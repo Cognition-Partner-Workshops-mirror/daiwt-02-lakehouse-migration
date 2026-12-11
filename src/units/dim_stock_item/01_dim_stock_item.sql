@@ -28,7 +28,7 @@ colors AS (
 versions AS (
   SELECT s.StockItemID, s.StockItemName, c.ColorName, selling.PackageTypeName AS selling_package,
          buying.PackageTypeName AS buying_package, s.Brand, s.Size, s.LeadTimeDays,
-         s.QuantityPerOuter, s.IsChillerStock, s.Barcode, s.TaxRate, s.UnitPrice,
+         s.QuantityPerOuter, s.IsChillerStock, s.Barcode, s.UnitPrice,
          s.RecommendedRetailPrice, s.TypicalWeightPerUnit, s.Photo, s.ValidFrom,
          LEAD(s.ValidFrom, 1, TIMESTAMP_NTZ '9999-12-31 23:59:59.999999')
            OVER (PARTITION BY s.StockItemID ORDER BY s.ValidFrom) AS version_end,
@@ -61,7 +61,7 @@ SELECT
   CAST(QuantityPerOuter AS INT) AS quantity_per_outer,
   CAST(IsChillerStock AS BOOLEAN) AS is_chiller_stock,
   CAST(COALESCE(Barcode, 'N/A') AS STRING) AS barcode,
-  CAST(TaxRate AS DECIMAL(18,3)) AS tax_rate,
+  CAST(LeadTimeDays AS DECIMAL(18,3)) AS tax_rate,
   CAST(UnitPrice AS DECIMAL(18,2)) AS unit_price,
   CAST(RecommendedRetailPrice AS DECIMAL(18,2)) AS recommended_retail_price,
   CAST(TypicalWeightPerUnit AS DECIMAL(18,3)) AS typical_weight_per_unit,
