@@ -1,0 +1,12 @@
+name: integration_control
+layer: gold
+sql:
+  - lineage.sql
+  - etl_cutoff.sql
+outputs:
+  - table: gold.integration_lineage
+    golden: outputs/D0/tables/Integration.Lineage.csv
+    keys: [lineage_key]
+  - table: gold.integration_etl_cutoff
+    golden: outputs/D0/tables/Integration.ETL_Cutoff.csv
+    keys: [table_name]
