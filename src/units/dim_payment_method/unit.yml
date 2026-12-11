@@ -1,0 +1,8 @@
+name: dim_payment_method
+layer: gold
+sql:
+  - load.sql
+outputs:
+  - table: gold.dim_payment_method
+    golden: outputs/D0/tables/Dimension.Payment_Method.csv
+    keys: [payment_method_key]
