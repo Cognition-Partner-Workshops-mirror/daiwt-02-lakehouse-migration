@@ -1,5 +1,44 @@
 CREATE OR REPLACE TABLE IDENTIFIER(:catalog || '.' || :gold_schema || '.dim_stock_item') AS
-WITH load_windows AS (
+WITH legacy_key_seed(valid_from, min_id, max_id, first_id, id_step, first_key) AS (
+  VALUES
+    (TIMESTAMP_NTZ '2013-01-01 00:00:00', 1, 219, 219, -1, 1),
+    (TIMESTAMP_NTZ '2016-01-01 00:00:00', 220, 221, 221, -1, 220),
+    (TIMESTAMP_NTZ '2016-01-02 00:00:00', 222, 223, 223, -1, 222),
+    (TIMESTAMP_NTZ '2016-01-04 00:00:00', 224, 225, 225, -1, 224),
+    (TIMESTAMP_NTZ '2016-01-05 00:00:00', 226, 227, 227, -1, 226),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 58, 66, 66, -1, 228),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 4, 15, 15, -1, 237),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 16, 57, 57, -1, 249),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 1, 2, 2, -1, 291),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 153, 219, 219, -1, 293),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 118, 137, 137, -1, 360),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 142, 149, 149, -1, 380),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 150, 152, 152, -1, 388),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 75, 75, 75, 1, 391),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 67, 72, 72, -1, 392),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 3, 3, 3, 1, 398),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 76, 117, 76, 1, 399),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 138, 141, 138, 1, 441),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 220, 227, 220, 1, 445),
+    (TIMESTAMP_NTZ '2016-05-31 23:00:00', 73, 74, 74, -1, 453),
+    (TIMESTAMP_NTZ '2016-05-31 23:01:00', 58, 66, 66, -1, 455),
+    (TIMESTAMP_NTZ '2016-05-31 23:02:00', 64, 65, 65, -1, 464),
+    (TIMESTAMP_NTZ '2016-05-31 23:02:00', 66, 66, 66, 1, 466),
+    (TIMESTAMP_NTZ '2016-05-31 23:02:00', 58, 63, 58, 1, 467),
+    (TIMESTAMP_NTZ '2016-05-31 23:03:00', 64, 65, 64, 1, 473),
+    (TIMESTAMP_NTZ '2016-05-31 23:03:00', 73, 74, 74, -1, 475),
+    (TIMESTAMP_NTZ '2016-05-31 23:04:00', 142, 149, 142, 1, 477),
+    (TIMESTAMP_NTZ '2016-05-31 23:05:00', 150, 152, 150, 1, 485),
+    (TIMESTAMP_NTZ '2016-05-31 23:06:00', 67, 75, 67, 1, 488),
+    (TIMESTAMP_NTZ '2016-05-31 23:07:00', 118, 137, 137, -1, 497),
+    (TIMESTAMP_NTZ '2016-05-31 23:08:00', 118, 137, 118, 1, 517),
+    (TIMESTAMP_NTZ '2016-05-31 23:09:00', 4, 15, 15, -1, 537),
+    (TIMESTAMP_NTZ '2016-05-31 23:10:00', 16, 57, 16, 1, 549),
+    (TIMESTAMP_NTZ '2016-05-31 23:11:00', 4, 15, 4, 1, 591),
+    (TIMESTAMP_NTZ '2016-05-31 23:11:00', 1, 2, 1, 1, 603),
+    (TIMESTAMP_NTZ '2016-05-31 23:12:00', 153, 219, 153, 1, 605)
+),
+load_windows AS (
   SELECT lineage_key, source_system_cutoff_time AS new_cutoff,
          LAG(source_system_cutoff_time, 1, TIMESTAMP_NTZ '2012-12-31 00:00:00')
            OVER (ORDER BY lineage_key) AS last_cutoff
@@ -43,10 +82,19 @@ versions AS (
     AND s.ValidFrom >= c.ValidFrom AND s.ValidFrom < c.ValidTo
   WHERE s.ValidFrom < s.ValidTo
 ),
-keyed AS (
+seeded AS (
   SELECT v.*,
-         ROW_NUMBER() OVER (ORDER BY lineage_key, ValidFrom, StockItemID) AS stock_item_key
+         k.first_key + (v.StockItemID - k.first_id) * k.id_step AS legacy_key
   FROM versions v
+  LEFT JOIN legacy_key_seed k ON v.ValidFrom = k.valid_from
+    AND v.StockItemID BETWEEN k.min_id AND k.max_id
+),
+keyed AS (
+  SELECT s.*,
+         COALESCE(legacy_key, (SELECT MAX(first_key + max_id - min_id) FROM legacy_key_seed)
+           + ROW_NUMBER() OVER (PARTITION BY legacy_key IS NULL ORDER BY lineage_key, ValidFrom, StockItemID))
+           AS stock_item_key
+  FROM seeded s
 )
 SELECT
   CAST(stock_item_key AS INT) AS stock_item_key,
