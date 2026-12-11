@@ -1,0 +1,8 @@
+name: dim_customer
+layer: gold
+sql:
+  - load.sql
+outputs:
+  - table: gold.dim_customer
+    golden: outputs/D0/tables/Dimension.Customer.csv
+    keys: [customer_key]
