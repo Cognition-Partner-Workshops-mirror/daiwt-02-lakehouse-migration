@@ -1,0 +1,8 @@
+name: dim_date
+layer: gold
+sql:
+  - dim_date.sql
+outputs:
+  - table: gold.dim_date
+    golden: outputs/D0/tables/Dimension.Date.csv
+    keys: [date]
