@@ -1,0 +1,305 @@
+units:
+  - name: integration_control
+    layer: gold
+    legacy_job: "DailyETLMain run control"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/PostDeploymentScripts/Script.PostDeployment1.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/GetLineageKey.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/GetLastETLCutoffTime.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Lineage.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/ETL Cutoff.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedCityData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedCustomerData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedEmployeeData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedPaymentMethodData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedStockItemData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedSupplierData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedTransactionTypeData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedMovementData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedOrderData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedPurchaseData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedSaleData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedStockHoldingData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedTransactionData.sql"
+    upstream: []
+    outputs:
+      - table: gold.integration_lineage
+        golden: outputs/D0/tables/Integration.Lineage.csv
+        keys: [lineage_key]
+      - table: gold.integration_etl_cutoff
+        golden: outputs/D0/tables/Integration.ETL_Cutoff.csv
+        keys: [table_name]
+    dialect_notes: >-
+      D0 control snapshot supplies existing lineage keys and cutoffs, not a new run. Keep Date's initial cutoff and preserve table names including spaces. On replay, allocate lineage before loading, then mark it complete and advance each entity cutoff only after success; do not synthesize parity wall-clock timestamps.
+
+  - name: dim_date
+    layer: gold
+    legacy_job: "PopulateDateDimensionForYear"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/PostDeploymentScripts/Script.PostDeployment1.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/PopulateDateDimensionForYear.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Functions/GenerateDateDimensionColumns.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Date.sql"
+    upstream: []
+    outputs:
+      - table: gold.dim_date
+        golden: outputs/D0/tables/Dimension.Date.csv
+        keys: [date]
+    dialect_notes: >-
+      Generate the closed D0 span 2013-01-01 to 2016-12-31 from the captured date grain. D0 columns and fiscal labels take precedence over newer SSDT projections; preserve calendar/fiscal month numbers, ISO week numbering and dates without a time component.
+
+  - name: dim_city
+    layer: gold
+    legacy_job: "GetCityUpdates → MigrateStagedCityData"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetCityUpdates.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/City_Staging.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedCityData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/City.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/PostDeploymentScripts/Script.PostDeployment1.sql"
+    upstream: [integration_control]
+    outputs:
+      - table: gold.dim_city
+        golden: outputs/D0/tables/Dimension.City.csv
+        keys: [city_key]
+    dialect_notes: >-
+      City, state/province and country changes drive temporal joins; missing population becomes 0. Export geography as WKT. Close the previous open version at the first new Valid From, retain history and preserve the key-0 unknown member.
+
+  - name: dim_customer
+    layer: gold
+    legacy_job: "GetCustomerUpdates → MigrateStagedCustomerData"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetCustomerUpdates.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Customer_Staging.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedCustomerData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Customer.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/PostDeploymentScripts/Script.PostDeployment1.sql"
+    upstream: [integration_control]
+    outputs:
+      - table: gold.dim_customer
+        golden: outputs/D0/tables/Dimension.Customer.csv
+        keys: [customer_key]
+    dialect_notes: >-
+      Customer, category and buying-group changes drive temporal joins; preserve the optional buying group and as-of names for bill-to and primary contact. Close the previous open version at the first new Valid From, retain history and preserve the key-0 unknown member.
+
+  - name: dim_employee
+    layer: gold
+    legacy_job: "GetEmployeeUpdates → MigrateStagedEmployeeData"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetEmployeeUpdates.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Employee_Staging.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedEmployeeData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Employee.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/PostDeploymentScripts/Script.PostDeployment1.sql"
+    upstream: [integration_control]
+    outputs:
+      - table: gold.dim_employee
+        golden: outputs/D0/tables/Dimension.Employee.csv
+        keys: [employee_key]
+    dialect_notes: >-
+      Filter temporal People versions to employees (nonzero bit); keep nullable photos, exported as hex. Close the previous open version at the first new Valid From, retain history and preserve the key-0 unknown member.
+
+  - name: dim_payment_method
+    layer: gold
+    legacy_job: "GetPaymentMethodUpdates → MigrateStagedPaymentMethodData"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetPaymentMethodUpdates.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/PaymentMethod_Staging.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedPaymentMethodData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Payment Method.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/PostDeploymentScripts/Script.PostDeployment1.sql"
+    upstream: [integration_control]
+    outputs:
+      - table: gold.dim_payment_method
+        golden: outputs/D0/tables/Dimension.Payment_Method.csv
+        keys: [payment_method_key]
+    dialect_notes: >-
+      Use payment-method temporal versions and preserve labels verbatim. Close the previous open version at the first new Valid From, retain history and preserve the key-0 unknown member.
+
+  - name: dim_stock_item
+    layer: gold
+    legacy_job: "GetStockItemUpdates → MigrateStagedStockItemData"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetStockItemUpdates.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/StockItem_Staging.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedStockItemData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Stock Item.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/PostDeploymentScripts/Script.PostDeployment1.sql"
+    upstream: [integration_control]
+    outputs:
+      - table: gold.dim_stock_item
+        golden: outputs/D0/tables/Dimension.Stock_Item.csv
+        keys: [stock_item_key]
+    dialect_notes: >-
+      Join buying/selling package types as of the stock item change; colors are optional. Replace NULL color, brand, size and barcode with N/A, not blanks. Close the previous open version at the first new Valid From, retain history and preserve the key-0 unknown member.
+
+  - name: dim_supplier
+    layer: gold
+    legacy_job: "GetSupplierUpdates → MigrateStagedSupplierData"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetSupplierUpdates.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Supplier_Staging.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedSupplierData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Supplier.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/PostDeploymentScripts/Script.PostDeployment1.sql"
+    upstream: [integration_control]
+    outputs:
+      - table: gold.dim_supplier
+        golden: outputs/D0/tables/Dimension.Supplier.csv
+        keys: [supplier_key]
+    dialect_notes: >-
+      Supplier and supplier-category changes drive as-of category/contact joins; keep nullable attributes. Close the previous open version at the first new Valid From, retain history and preserve the key-0 unknown member.
+
+  - name: dim_transaction_type
+    layer: gold
+    legacy_job: "GetTransactionTypeUpdates → MigrateStagedTransactionTypeData"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetTransactionTypeUpdates.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/TransactionType_Staging.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedTransactionTypeData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Transaction Type.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/PostDeploymentScripts/Script.PostDeployment1.sql"
+    upstream: [integration_control]
+    outputs:
+      - table: gold.dim_transaction_type
+        golden: outputs/D0/tables/Dimension.Transaction_Type.csv
+        keys: [transaction_type_key]
+    dialect_notes: >-
+      Use transaction-type temporal versions and preserve labels verbatim. Close the previous open version at the first new Valid From, retain history and preserve the key-0 unknown member.
+
+  - name: fact_movement
+    layer: gold
+    legacy_job: "GetMovementUpdates → MigrateStagedMovementData"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetMovementUpdates.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Movement_Staging.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedMovementData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Fact/Tables/Movement.sql"
+    upstream: [integration_control, dim_date, dim_customer, dim_stock_item, dim_supplier, dim_transaction_type]
+    outputs:
+      - table: gold.fact_movement
+        golden: outputs/D0/tables/Fact.Movement.csv
+        keys: [movement_key, date_key]
+    dialect_notes: >-
+      Filter on LastEditedWhen but use TransactionOccurredWhen for both the date and dimension lookups. CAST(decimal AS int) truncates toward zero; merge on WWI Stock Item Transaction ID.
+
+  - name: fact_order
+    layer: gold
+    legacy_job: "GetOrderUpdates → MigrateStagedOrderData"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetOrderUpdates.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Order_Staging.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedOrderData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Fact/Tables/Order.sql"
+    upstream: [integration_control, dim_date, dim_city, dim_customer, dim_employee, dim_stock_item]
+    outputs:
+      - table: gold.fact_order
+        golden: outputs/D0/tables/Fact.Order.csv
+        keys: [order_key, order_date_key]
+    dialect_notes: >-
+      Round net and tax separately to two decimals, half away from zero, with decimal division by 100.0; add the rounded values. Keep a NULL picked date. Legacy loads replace rows for staged order IDs.
+
+  - name: fact_purchase
+    layer: gold
+    legacy_job: "GetPurchaseUpdates → MigrateStagedPurchaseData"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetPurchaseUpdates.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Purchase_Staging.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedPurchaseData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Fact/Tables/Purchase.sql"
+    upstream: [integration_control, dim_date, dim_stock_item, dim_supplier]
+    outputs:
+      - table: gold.fact_purchase
+        golden: outputs/D0/tables/Fact.Purchase.csv
+        keys: [purchase_key, date_key]
+    dialect_notes: >-
+      Ordered quantity is integer OrderedOuters times QuantityPerOuter; map the line-finalized flag to the destination name. Legacy loads replace rows for staged purchase order IDs.
+
+  - name: fact_sale
+    layer: gold
+    legacy_job: "GetSaleUpdates → MigrateStagedSaleData"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetSaleUpdates.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Sale_Staging.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedSaleData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Fact/Tables/Sale.sql"
+    upstream: [integration_control, dim_date, dim_city, dim_customer, dim_employee, dim_stock_item]
+    outputs:
+      - table: gold.fact_sale
+        golden: outputs/D0/tables/Fact.Sale.csv
+        keys: [sale_key, invoice_date_key]
+    dialect_notes: >-
+      Net is stored extended price less stored tax; use source profit and split dry/chiller quantities by bit. Keep nullable delivery date. Legacy loads replace rows for staged invoice IDs.
+
+  - name: fact_stock_holding
+    layer: gold
+    legacy_job: "GetStockHoldingUpdates → MigrateStagedStockHoldingData"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetStockHoldingUpdates.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/StockHolding_Staging.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedStockHoldingData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Fact/Tables/Stock Holding.sql"
+    upstream: [integration_control, dim_stock_item]
+    outputs:
+      - table: gold.fact_stock_holding
+        golden: outputs/D0/tables/Fact.Stock_Holding.csv
+        keys: [stock_holding_key]
+    dialect_notes: >-
+      Full snapshot without a cutoff filter; choose the stock-item version with greatest Valid To and replace the entire snapshot.
+
+  - name: fact_transaction
+    layer: gold
+    legacy_job: "GetTransactionUpdates → MigrateStagedTransactionData"
+    legacy_sources:
+      - "wwi-ssis/wwi-ssis/DailyETLMain.dtsx"
+      - "wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetTransactionUpdates.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Transaction_Staging.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedTransactionData.sql"
+      - "wwi-dw-ssdt/wwi-dw-ssdt/Fact/Tables/Transaction.sql"
+    upstream: [integration_control, dim_date, dim_customer, dim_payment_method, dim_supplier, dim_transaction_type]
+    outputs:
+      - table: gold.fact_transaction
+        golden: outputs/D0/tables/Fact.Transaction.csv
+        keys: [transaction_key, date_key]
+    dialect_notes: >-
+      Append the UNION ALL of customer and supplier transactions, preserving typed NULL fields for the other branch and the optional invoice join.
+
+  - name: report_sale_by_day
+    layer: gold
+    legacy_job: "export_golden: sale-by-day"
+    legacy_sources:
+      - "deployment/rds/estate.py"
+    upstream: [fact_sale]
+    outputs:
+      - table: gold.report_sale_by_day
+        golden: outputs/D0/reports/sale-by-day.csv
+        keys: [invoice_date_key]
+    dialect_notes: >-
+      Group by invoice date, retain COUNT_BIG grain and exact decimal SUM of Total Including Tax.
+
+  - name: report_customer_history
+    layer: gold
+    legacy_job: "export_golden: customer-history"
+    legacy_sources:
+      - "deployment/rds/estate.py"
+    upstream: [dim_customer]
+    outputs:
+      - table: gold.report_customer_history
+        golden: outputs/D0/reports/customer-history.csv
+        keys: [customer_key]
+    dialect_notes: >-
+      Project the five golden columns across all versions, including the unknown member; do not filter to current records.
