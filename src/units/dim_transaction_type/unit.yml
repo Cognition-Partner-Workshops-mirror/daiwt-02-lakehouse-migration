@@ -1,0 +1,8 @@
+name: dim_transaction_type
+layer: gold
+sql:
+  - load.sql
+outputs:
+  - table: gold.dim_transaction_type
+    golden: outputs/D0/tables/Dimension.Transaction_Type.csv
+    keys: [transaction_type_key]
