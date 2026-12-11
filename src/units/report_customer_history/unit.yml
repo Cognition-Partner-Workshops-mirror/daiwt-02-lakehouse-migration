@@ -1,0 +1,8 @@
+name: report_customer_history
+layer: gold
+sql:
+  - report_customer_history.sql
+outputs:
+  - table: gold.report_customer_history
+    golden: outputs/D0/reports/customer-history.csv
+    keys: [customer_key]
