@@ -1,0 +1,8 @@
+name: dim_city
+layer: gold
+sql:
+  - load.sql
+outputs:
+  - table: gold.dim_city
+    golden: outputs/D0/tables/Dimension.City.csv
+    keys: [city_key]
