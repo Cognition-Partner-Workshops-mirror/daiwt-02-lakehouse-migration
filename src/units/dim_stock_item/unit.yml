@@ -1,0 +1,8 @@
+name: dim_stock_item
+layer: gold
+sql:
+  - 01_dim_stock_item.sql
+outputs:
+  - table: gold.dim_stock_item
+    golden: outputs/D0/tables/Dimension.Stock_Item.csv
+    keys: [stock_item_key]
