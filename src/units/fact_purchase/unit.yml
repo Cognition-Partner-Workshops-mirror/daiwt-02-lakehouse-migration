@@ -1,0 +1,8 @@
+name: fact_purchase
+layer: gold
+sql:
+  - 01_fact_purchase.sql
+outputs:
+  - table: gold.fact_purchase
+    golden: outputs/D0/tables/Fact.Purchase.csv
+    keys: [purchase_key, date_key]
