@@ -9,8 +9,11 @@ def test_render_standalone_lineage(tmp_path):
     source.write_text(json.dumps({
         'title': 'Purchasing & Stock',
         'legacy': {
-            'nodes': [{'id': 'p', 'label': 'DailyETLMain'}, {'id': 't', 'label': 'Get Updates'}],
-            'edges': [{'from': 'p', 'to': 't', 'label': 'Success precedence'}],
+            'nodes': [{'id': 'p', 'label': 'DailyETLMain'}, {'id': 't', 'label': 'Get Updates'},
+                      {'id': 'l', 'label': 'Load Dimension'}],
+            'edges': [{'from': 'p', 'to': 't', 'label': 'Success precedence'},
+                      {'from': 't', 'to': 'l'},
+                      {'from': 'p', 'to': 'l', 'label': 'Direct precedence'}],
         },
         'target': {
             'nodes': [{'id': 's', 'label': 'bronze.suppliers'},
@@ -26,6 +29,7 @@ def test_render_standalone_lineage(tmp_path):
     content = html.read_text()
     assert content.count('<svg ') == 2
     assert 'marker-end="url(#legacy-arrow)"' in content
+    assert 'd="M243 63 Q271 63 271 12 H544 Q544 63 572 63"><title>Direct precedence</title>' in content
     assert 'marker-end="url(#target-arrow)"' in content
     assert 'W2 · gold.dim_supplier' in content
     assert '>D0: Expected output</text>' in content

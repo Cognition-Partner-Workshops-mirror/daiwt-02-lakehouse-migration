@@ -37,8 +37,14 @@ def graph(section, name):
         sy, ty = sy + 38, ty + 38
         middle = (start + end) // 2
         label = escape(edge.get('label') or f"{nodes[source]['label']} → {nodes[target]['label']}")
+        if ty == sy and depths[target] - depths[source] > 1:
+            lane = sy - 51
+            path = (f'M{start} {sy} Q{start + 28} {sy} {start + 28} {lane} '
+                    f'H{end - 28} Q{end - 28} {ty} {end} {ty}')
+        else:
+            path = f'M{start} {sy} C{middle} {sy} {middle} {ty} {end} {ty}'
         drawing.append(f'<path class="edge" marker-end="url(#{name}-arrow)" '
-                       f'd="M{start} {sy} C{middle} {sy} {middle} {ty} {end} {ty}"><title>{label}</title></path>')
+                       f'd="{path}"><title>{label}</title></path>')
     for key, node in nodes.items():
         x, y = positions[key]
         wave = node.get('wave')
