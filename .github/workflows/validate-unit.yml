@@ -1,0 +1,95 @@
+name: Validate migration unit
+on:
+  workflow_dispatch:
+    inputs:
+      unit:
+        description: Unit name under src/units
+        type: string
+        required: true
+      suffix:
+        description: Schema suffix prefix; a unique run ID and attempt are appended
+        type: string
+        required: true
+      ref:
+        description: Branch name in this repository (not a SHA or fork)
+        type: string
+        required: true
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: validate-unit-${{ inputs.suffix }}
+  cancel-in-progress: false
+jobs:
+  validation:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: dev
+    env:
+      DATABRICKS_AUTH_TYPE: github-oidc
+      DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+      BUNDLE_VAR_validation_unit: ${{ inputs.unit }}
+      BUNDLE_VAR_schema_suffix: ${{ inputs.suffix }}_${{ github.run_id }}_${{ github.run_attempt }}
+    steps:
+    - uses: actions/checkout@v4
+    - name: Load the unit from the requested branch using the main validation harness
+      env:
+        BRANCH: ${{ inputs.ref }}
+        SUFFIX: ${{ inputs.suffix }}
+      shell: bash
+      run: |
+        [[ "$BUNDLE_VAR_validation_unit" =~ ^[a-z][a-z0-9_]*$ ]]
+        [[ "$SUFFIX" =~ ^_[a-z][a-z0-9_]{0,39}$ ]]
+        git check-ref-format "refs/heads/$BRANCH"
+        git fetch --no-tags --depth=1 origin "refs/heads/$BRANCH"
+        unit_dir="src/units/$BUNDLE_VAR_validation_unit"
+        git cat-file -e "FETCH_HEAD:$unit_dir/unit.yml"
+        git ls-tree -r FETCH_HEAD -- "$unit_dir" | awk '$1 != "100644" && $1 != "100755" { exit 1 }'
+        rm -rf -- "$unit_dir"
+        git archive FETCH_HEAD -- "$unit_dir" | tar -x
+        {
+          echo "Unit: \`$BUNDLE_VAR_validation_unit\`; commit: \`$(git rev-parse FETCH_HEAD)\`"
+          echo "Isolated schema suffix: \`$BUNDLE_VAR_schema_suffix\`"
+        } >> "$GITHUB_STEP_SUMMARY"
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+    - run: python -m pip install -r requirements-dev.txt
+    - uses: databricks/setup-cli@main
+      with:
+        version: 1.25.0
+    - name: Deploy the isolated dev job
+      id: deploy
+      run: databricks bundle deploy -t dev
+    - name: Run the isolated D0 job
+      run: databricks bundle run -t dev migration --params drop=D0
+    - name: Publish parity before cleanup
+      if: ${{ always() && steps.deploy.outcome == 'success' }}
+      run: |
+        python - <<'PY'
+        import os
+
+        from migration_ci.cli import warehouse
+        from migration_ci.model import estate, schema_name
+
+        config = estate('.')
+        schema = schema_name('verification', os.environ['BUNDLE_VAR_schema_suffix'])
+        response = warehouse(config, f"""
+            SELECT run_id, unit, table, golden_rows, actual_rows, status
+            FROM `daiwt_02_mig_dev`.`{schema}`.parity_results
+            WHERE drop = 'D0'
+            ORDER BY table
+        """)
+        rows = response.result.data_array or []
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+            summary.write('\n| Job run ID | Unit | Table | Expected rows | Actual rows | Verdict |\n')
+            summary.write('|---|---|---|---:|---:|---|\n')
+            for row in rows:
+                summary.write('| ' + ' | '.join('—' if value is None else str(value) for value in row) + ' |\n')
+        if not rows or any(row[-1] != 'PASS' for row in rows):
+            raise SystemExit('Unit parity did not pass')
+        PY
+    - name: Clean up the isolated job and schemas
+      if: ${{ always() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure') }}
+      run: migration-ci reset --target dev
