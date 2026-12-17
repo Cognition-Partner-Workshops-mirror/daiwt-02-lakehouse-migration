@@ -56,7 +56,7 @@ jobs:
       with:
         python-version: '3.11'
     - run: python -m pip install -r requirements-dev.txt
-    - uses: databricks/setup-cli@main
+    - uses: databricks/setup-cli@4f41a4c5291b531c1bb1e5760d677999cd484f89 # v1.25.0
       with:
         version: 1.25.0
     - name: Deploy the isolated dev job
