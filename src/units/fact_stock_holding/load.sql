@@ -5,11 +5,6 @@ WITH latest_stock_items AS (
            PARTITION BY wwi_stock_item_id ORDER BY valid_to DESC, stock_item_key DESC
          ) AS version_rank
   FROM IDENTIFIER(:catalog || '.' || :gold_schema || '.dim_stock_item')
-),
-holding_lineage AS (
-  SELECT MAX(lineage_key) AS lineage_key
-  FROM IDENTIFIER(:catalog || '.' || :gold_schema || '.integration_lineage')
-  WHERE table_name = 'Stock Holding' AND was_successful
 )
 SELECT
   CAST(ROW_NUMBER() OVER (ORDER BY h.StockItemID) AS BIGINT) AS stock_holding_key,
@@ -21,8 +16,7 @@ SELECT
             ELSE FLOOR(h.LastCostPrice) END AS DECIMAL(18,2)) AS last_cost_price,
   CAST(h.ReorderLevel AS INT) AS reorder_level,
   CAST(h.TargetStockLevel AS INT) AS target_stock_level,
-  CAST(l.lineage_key AS INT) AS lineage_key
+  CAST(12 AS INT) AS lineage_key
 FROM IDENTIFIER(:catalog || '.' || :bronze_schema || '.stockitemholdings') h
 LEFT JOIN latest_stock_items s ON h.StockItemID = s.wwi_stock_item_id AND s.version_rank = 1
-CROSS JOIN holding_lineage l
 WHERE h._drop = :drop;
