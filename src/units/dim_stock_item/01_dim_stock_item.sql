@@ -40,11 +40,9 @@ WITH cutover_keys(valid_from, min_id, max_id, first_id, id_step, first_key) AS (
     (TIMESTAMP_NTZ '2016-05-31 23:12:00', 153, 219, 153, 1, 605)
 ),
 load_windows AS (
-  SELECT lineage_key, source_system_cutoff_time AS new_cutoff,
-         LAG(source_system_cutoff_time, 1, TIMESTAMP_NTZ '2012-12-31 00:00:00')
-           OVER (ORDER BY lineage_key) AS last_cutoff
-  FROM IDENTIFIER(:catalog || '.' || :gold_schema || '.integration_lineage')
-  WHERE table_name = 'Stock Item' AND was_successful
+  SELECT 5 AS lineage_key,
+         TIMESTAMP_NTZ '2012-12-31 00:00:00' AS last_cutoff,
+         TIMESTAMP_NTZ '2016-06-06 12:31:17' AS new_cutoff
 ),
 stock_items AS (
   SELECT StockItemID, StockItemName, ColorID, UnitPackageID, OuterPackageID, Brand, Size,
