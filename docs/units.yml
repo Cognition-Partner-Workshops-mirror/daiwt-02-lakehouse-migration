@@ -79,7 +79,7 @@ units:
         keys: [city_key]
     dialect_notes:
       - Reconstruct SCD2 history from current + _archive bronze tables using half-open [ValidFrom, ValidTo) temporal intervals at each driving change instant in (cutoff_start, 2016-06-06 12:31:17.0000000].
-      - Driving tables: Countries, StateProvinces, Cities (INNER JOIN Cities -> StateProvinces -> Countries AS OF event ValidFrom).
+      - Driving tables: Countries, StateProvinces, Cities (INNER JOIN Cities -> StateProvinces -> Countries AS OF event ValidFrom). Exclude secondary driving tables (Countries, StateProvinces) at the initial load timestamp 2013-01-01 00:00:00.0000000 (yielding 37,940 initial city rows + key 0 = 37,941); include all three driving tables for timestamps > 2013-01-01 00:00:00.0000000 without deduplicating (wwi_city_id, valid_from) pairs (D0 retains 5,944 duplicate pairs from post-initial changes).
       - Latest Recorded Population uses COALESCE(LatestRecordedPopulation, 0).
       - Location is stored as WKT string (POINT (...)) from bronze; pass through as STRING without parsing/re-rendering doubles.
       - Include Unknown member city_key = 0 (wwi_city_id=0, text cols 'Unknown' or 'N/A' matching golden, location NULL, latest_recorded_population=0, valid_from=2013-01-01 00:00:00, valid_to=9999-12-31 23:59:59.999999, lineage_key=0).
@@ -210,7 +210,7 @@ units:
         golden: outputs/D0/tables/Dimension.Supplier.csv
         keys: [supplier_key]
     dialect_notes:
-      - Driving tables: SupplierCategories and Suppliers (plus archives); INNER JOIN Suppliers -> SupplierCategories -> People (on PrimaryContactPersonID) AS OF event ValidFrom.
+      - Driving tables: SupplierCategories and Suppliers (plus archives); INNER JOIN Suppliers -> SupplierCategories -> People (on PrimaryContactPersonID) AS OF event ValidFrom. Exclude secondary driving table SupplierCategories at the initial load timestamp 2013-01-01 00:00:00.0000000 (yielding 13 initial supplier rows + key 0 = 14); include SupplierCategories for timestamps > 2013-01-01 00:00:00.0000000 without deduplicating (wwi_supplier_id, valid_from) pairs (D0 retains 1 duplicate pair for wwi_supplier_id = 3 at 2013-01-01 00:05:00.0000000).
       - postal_code maps to s.DeliveryPostalCode; supplier_reference stays NULL when NULL.
       - Include Unknown member supplier_key = 0 (lineage_key = 0); D0 golden has 28 rows (lineage_key = 6 for non-zero rows).
 
