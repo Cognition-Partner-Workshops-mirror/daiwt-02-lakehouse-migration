@@ -1,0 +1,8 @@
+name: dim_employee
+layer: gold
+sql:
+  - load.sql
+outputs:
+  - table: gold.dim_employee
+    golden: outputs/D0/tables/Dimension.Employee.csv
+    keys: [employee_key]
