@@ -1,0 +1,453 @@
+estate: daiwt_02
+source_dialect: tsql
+legacy_repo: https://github.com/Cognition-Partner-Workshops-mirror/daiwt-02-enterprise-etl
+legacy_commit: bb42a64450b60185ac7b9bab5863cbac43449c61
+golden_manifest: golden/normalized-manifest.json
+drops: [D0]
+
+# Notes on layer assignment:
+# All 18 golden outputs in golden/normalized-manifest.json target the `gold` schema.
+# `migration_ci/model.py` enforces `output.table.split('.')[0] == unit.layer`, so all 17 units
+# use `layer: gold`. Offline parity (`migration-ci check`) seeds every referenced `bronze.*`
+# and upstream `gold.*` table from the golden manifest, so all 17 units can build in parallel.
+# Runtime execution (`bundle.py`) derives the exact DAG (land_bronze -> dims/control -> facts
+# -> reports -> parity) automatically from SQL table references.
+
+units:
+  - name: integration_control
+    layer: gold
+    legacy_job: Integration Control (GetLineageKey / GetLastETLCutoffTime)
+    legacy_sources:
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/GetLineageKey.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/GetLastETLCutoffTime.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Lineage.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/ETL Cutoff.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs: []
+    upstream_units: []
+    outputs:
+      - table: gold.integration_etl_cutoff
+        golden: outputs/D0/tables/Integration.ETL_Cutoff.csv
+        keys: [table_name]
+      - table: gold.integration_lineage
+        golden: outputs/D0/tables/Integration.Lineage.csv
+        keys: [lineage_key]
+    dialect_notes:
+      - D0 baseline has 14 rows in gold.integration_etl_cutoff (13 entities at 2016-06-06 12:31:17.0000000 plus Date at 2012-12-31 00:00:00.0000000) and 13 rows in gold.integration_lineage (lineage_key 1..13 in legacy entity order City..Transaction, was_successful=true, source_system_cutoff_time=2016-06-06 12:31:17.0000000).
+      - Timestamps use portable TIMESTAMP (microsecond precision in DuckDB/Spark); match the exact D0 baseline timestamps from the golden contract.
+      - was_successful is BOOLEAN (golden bit 0/1 normalizes to false/true).
+
+  - name: dim_date
+    layer: gold
+    legacy_job: Populate Date Dimension
+    legacy_sources:
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/PopulateDateDimensionForYear.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Date.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs: []
+    upstream_units: []
+    outputs:
+      - table: gold.dim_date
+        golden: outputs/D0/tables/Dimension.Date.csv
+        keys: [date]
+    dialect_notes:
+      - Produce the 14 golden columns (date, day_number, day, month, short_month, calendar_month_number, calendar_month_label, calendar_year, calendar_year_label, fiscal_month_number, fiscal_month_label, fiscal_year, fiscal_year_label, iso_week_number) for 1,461 calendar dates 2013-01-01 through 2016-12-31.
+      - Fiscal year starts November 1 (Nov=FY month 1, Dec=2, Jan=3 .. Oct=12; fiscal_year = calendar_year + 1 for Nov/Dec, else calendar_year; fiscal_year_label = 'FY' || fiscal_year; fiscal_month_label = 'FY' || fiscal_year || '-' || short_month).
+      - Calendar labels: calendar_month_label = 'CY' || calendar_year || '-' || short_month; calendar_year_label = 'CY' || calendar_year; day is string day-of-month without leading zero; short_month is 3-letter English month abbreviation.
+      - ISO week number follows ISO-8601 week-of-year (1..53); use Spark/DuckDB compatible date generation without non-portable recursive or SQL Server DATEPART(ISO_WEEK) idioms.
+
+  - name: dim_city
+    layer: gold
+    legacy_job: Load City Dimension
+    legacy_sources:
+      - wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetCityUpdates.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedCityData.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/City.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/City_Staging.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs:
+      - bronze.cities
+      - bronze.cities_archive
+      - bronze.stateprovinces
+      - bronze.stateprovinces_archive
+      - bronze.countries
+      - bronze.countries_archive
+    upstream_units: []
+    outputs:
+      - table: gold.dim_city
+        golden: outputs/D0/tables/Dimension.City.csv
+        keys: [city_key]
+    dialect_notes:
+      - Reconstruct SCD2 history from current + _archive bronze tables using half-open [ValidFrom, ValidTo) temporal intervals at each driving change instant in (cutoff_start, 2016-06-06 12:31:17.0000000].
+      - Driving tables: Countries, StateProvinces, Cities (INNER JOIN Cities -> StateProvinces -> Countries AS OF event ValidFrom). Exclude secondary driving tables (Countries, StateProvinces) at the initial load timestamp 2013-01-01 00:00:00.0000000 (yielding 37,940 initial city rows + key 0 = 37,941); include all three driving tables for timestamps > 2013-01-01 00:00:00.0000000 without deduplicating (wwi_city_id, valid_from) pairs (D0 retains 5,944 duplicate pairs from post-initial changes).
+      - Latest Recorded Population uses COALESCE(LatestRecordedPopulation, 0).
+      - Location is stored as WKT string (POINT (...)) from bronze; pass through as STRING without parsing/re-rendering doubles.
+      - Include Unknown member city_key = 0 (wwi_city_id=0, text cols 'Unknown' or 'N/A' matching golden, location NULL, latest_recorded_population=0, valid_from=2013-01-01 00:00:00, valid_to=9999-12-31 23:59:59.999999, lineage_key=0).
+      - D0 golden has 116,295 rows; all lineage_key = 1 (except key 0 = 0).
+
+  - name: dim_customer
+    layer: gold
+    legacy_job: Load Customer Dimension
+    legacy_sources:
+      - wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetCustomerUpdates.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedCustomerData.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Customer.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Customer_Staging.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs:
+      - bronze.customers
+      - bronze.customers_archive
+      - bronze.customercategories
+      - bronze.customercategories_archive
+      - bronze.buyinggroups
+      - bronze.buyinggroups_archive
+      - bronze.people
+      - bronze.people_archive
+    upstream_units: []
+    outputs:
+      - table: gold.dim_customer
+        golden: outputs/D0/tables/Dimension.Customer.csv
+        keys: [customer_key]
+    dialect_notes:
+      - Joins Customers (c) INNER JOIN CustomerCategories (cc) INNER JOIN Customers (bt on BillToCustomerID) INNER JOIN People (p on PrimaryContactPersonID) LEFT JOIN BuyingGroups (bg) AS OF change ValidFrom.
+      - Buying Group stays NULL when unmapped (no COALESCE to 'N/A'); postal_code maps to c.DeliveryPostalCode.
+      - D0 golden has 403 rows (customer_key 0..402, lineage_key = 2 for non-zero rows): exactly one row per customer for wwi_customer_id 0 (Unknown), 1..201, and 401..601 (no duplicate/revised rows; OLTP CustomerIDs 202..400 and 602..663 are absent from the D0 baseline).
+      - Include Unknown member customer_key = 0 (lineage_key = 0).
+
+  - name: dim_employee
+    layer: gold
+    legacy_job: Load Employee Dimension
+    legacy_sources:
+      - wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetEmployeeUpdates.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedEmployeeData.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Employee.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Employee_Staging.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs:
+      - bronze.people
+      - bronze.people_archive
+    upstream_units: []
+    outputs:
+      - table: gold.dim_employee
+        golden: outputs/D0/tables/Dimension.Employee.csv
+        keys: [employee_key]
+    dialect_notes:
+      - Filter People and People_Archive to IsEmployee = true (T-SQL IsEmployee <> 0) within the D0 cutoff window <= 2016-06-06 12:31:17.0000000.
+      - Exclude zero-duration archive rows (ValidFrom = ValidTo) when resolving AS OF snapshots.
+      - photo is uppercase hex STRING from bronze (pass through as STRING; NULL stays NULL).
+      - is_salesperson is BOOLEAN.
+      - Include Unknown member employee_key = 0 (lineage_key = 0); D0 golden has 213 rows (lineage_key = 3 for non-zero rows).
+
+  - name: dim_payment_method
+    layer: gold
+    legacy_job: Load Payment Method Dimension
+    legacy_sources:
+      - wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetPaymentMethodUpdates.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedPaymentMethodData.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Payment Method.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/PaymentMethod_Staging.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs:
+      - bronze.paymentmethods
+      - bronze.paymentmethods_archive
+    upstream_units: []
+    outputs:
+      - table: gold.dim_payment_method
+        golden: outputs/D0/tables/Dimension.Payment_Method.csv
+        keys: [payment_method_key]
+    dialect_notes:
+      - Single temporal table pair (PaymentMethods + PaymentMethods_Archive) with SCD2 Valid To = COALESCE(next ValidFrom for same PaymentMethodID, 9999-12-31 23:59:59.999999).
+      - Include Unknown member payment_method_key = 0 (lineage_key = 0); D0 golden has 6 rows (lineage_key = 4 for non-zero rows).
+
+  - name: dim_stock_item
+    layer: gold
+    legacy_job: Load Stock Item Dimension
+    legacy_sources:
+      - wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetStockItemUpdates.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedStockItemData.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Stock Item.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/StockItem_Staging.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs:
+      - bronze.stockitems
+      - bronze.stockitems_archive
+      - bronze.packagetypes
+      - bronze.packagetypes_archive
+      - bronze.colors
+      - bronze.colors_archive
+    upstream_units: []
+    outputs:
+      - table: gold.dim_stock_item
+        golden: outputs/D0/tables/Dimension.Stock_Item.csv
+        keys: [stock_item_key]
+    dialect_notes:
+      - Driving table is StockItems + StockItems_Archive only (Colors and PackageTypes changes do not emit new Stock Item rows unless StockItems changed).
+      - Joins StockItems INNER JOIN PackageTypes (selling on UnitPackageID) INNER JOIN PackageTypes (buying on OuterPackageID) LEFT JOIN Colors (on ColorID) AS OF si.ValidFrom.
+      - Replace NULL Color, Brand, Size, and Barcode with 'N/A' via COALESCE (empty string '' is not NULL).
+      - Decimal scales: tax_rate DECIMAL(18,3), unit_price DECIMAL(18,2), recommended_retail_price DECIMAL(18,2), typical_weight_per_unit DECIMAL(18,3).
+      - is_chiller_stock is BOOLEAN; photo is uppercase hex STRING (pass through as-is).
+      - Include Unknown member stock_item_key = 0 (lineage_key = 0); D0 golden has 672 rows (lineage_key = 5 for non-zero rows).
+
+  - name: dim_supplier
+    layer: gold
+    legacy_job: Load Supplier Dimension
+    legacy_sources:
+      - wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetSupplierUpdates.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedSupplierData.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Supplier.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Supplier_Staging.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs:
+      - bronze.suppliers
+      - bronze.suppliers_archive
+      - bronze.suppliercategories
+      - bronze.suppliercategories_archive
+      - bronze.people
+      - bronze.people_archive
+    upstream_units: []
+    outputs:
+      - table: gold.dim_supplier
+        golden: outputs/D0/tables/Dimension.Supplier.csv
+        keys: [supplier_key]
+    dialect_notes:
+      - Driving tables: SupplierCategories and Suppliers (plus archives); INNER JOIN Suppliers -> SupplierCategories -> People (on PrimaryContactPersonID) AS OF event ValidFrom. Exclude secondary driving table SupplierCategories at the initial load timestamp 2013-01-01 00:00:00.0000000 (yielding 13 initial supplier rows + key 0 = 14); include SupplierCategories for timestamps > 2013-01-01 00:00:00.0000000 without deduplicating (wwi_supplier_id, valid_from) pairs (D0 retains 1 duplicate pair for wwi_supplier_id = 3 at 2013-01-01 00:05:00.0000000).
+      - postal_code maps to s.DeliveryPostalCode; supplier_reference stays NULL when NULL.
+      - Include Unknown member supplier_key = 0 (lineage_key = 0); D0 golden has 28 rows (lineage_key = 6 for non-zero rows).
+
+  - name: dim_transaction_type
+    layer: gold
+    legacy_job: Load Transaction Type Dimension
+    legacy_sources:
+      - wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetTransactionTypeUpdates.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedTransactionTypeData.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Dimension/Tables/Transaction Type.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/TransactionType_Staging.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs:
+      - bronze.transactiontypes
+      - bronze.transactiontypes_archive
+    upstream_units: []
+    outputs:
+      - table: gold.dim_transaction_type
+        golden: outputs/D0/tables/Dimension.Transaction_Type.csv
+        keys: [transaction_type_key]
+    dialect_notes:
+      - Single temporal table pair (TransactionTypes + TransactionTypes_Archive) with SCD2 Valid To = COALESCE(next ValidFrom for same TransactionTypeID, 9999-12-31 23:59:59.999999).
+      - Include Unknown member transaction_type_key = 0 (lineage_key = 0); D0 golden has 15 rows (lineage_key = 7 for non-zero rows).
+
+  - name: fact_movement
+    layer: gold
+    legacy_job: Load Movement Fact
+    legacy_sources:
+      - wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetMovementUpdates.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedMovementData.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Fact/Tables/Movement.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Movement_Staging.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs:
+      - bronze.stockitemtransactions
+    upstream_units:
+      - dim_stock_item
+      - dim_customer
+      - dim_supplier
+      - dim_transaction_type
+    outputs:
+      - table: gold.fact_movement
+        golden: outputs/D0/tables/Fact.Movement.csv
+        keys: [movement_key]
+    dialect_notes:
+      - Source is bronze.stockitemtransactions filtered to LastEditedWhen <= 2016-06-06 12:31:17.0000000, ordered by StockItemTransactionID.
+      - date_key = CAST(TransactionOccurredWhen AS DATE); quantity = CAST(Quantity AS INT) (decimal(18,3) truncates toward zero).
+      - Dimension SCD2 lookups (stock_item, customer, supplier, transaction_type) use TransactionOccurredWhen (NOT LastEditedWhen) against half-open (valid_from, valid_to] (exclusive lower, inclusive upper), ordered by valid_from ASC, COALESCE to 0.
+      - NULL CustomerID / SupplierID / InvoiceID / PurchaseOrderID resolve dim keys to 0 and keep wwi_invoice_id / wwi_purchase_order_id NULL.
+      - D0 golden has 236,667 rows, lineage_key = 8. Surrogate movement_key is NOT assigned in StockItemTransactionID order (only 74 of 236,667 rows match ROW_NUMBER() OVER (ORDER BY StockItemTransactionID); SQL Server MERGE assigned IDENTITY values in scan order, e.g. StockItemTransactionID 9303 has movement_key 75). Offline parity compares movement_key strictly, so preserve the D0 key mapping rather than synthesizing keys by StockItemTransactionID.
+
+  - name: fact_order
+    layer: gold
+    legacy_job: Load Order Fact
+    legacy_sources:
+      - wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetOrderUpdates.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedOrderData.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Fact/Tables/Order.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Order_Staging.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs:
+      - bronze.orders
+      - bronze.orderlines
+      - bronze.packagetypes
+      - bronze.customers
+    upstream_units:
+      - dim_city
+      - dim_customer
+      - dim_stock_item
+      - dim_employee
+    outputs:
+      - table: gold.fact_order
+        golden: outputs/D0/tables/Fact.Order.csv
+        keys: [order_key]
+    dialect_notes:
+      - INNER JOIN Orders -> OrderLines -> PackageTypes -> Customers (current DeliveryCityID); lookup timestamp = CASE WHEN ol.LastEditedWhen > o.LastEditedWhen THEN ol.LastEditedWhen ELSE o.LastEditedWhen END.
+      - order_date_key = CAST(o.OrderDate AS DATE); picked_date_key = CAST(ol.PickingCompletedWhen AS DATE) (NULL when unpicked).
+      - Exact decimal arithmetic (never DOUBLE): total_excluding_tax = ROUND(CAST(Quantity AS DECIMAL(18,2)) * UnitPrice, 2); tax_amount = ROUND(CAST(Quantity AS DECIMAL(18,2)) * UnitPrice * TaxRate / CAST(100.0 AS DECIMAL(18,3)), 2) using HALF_UP (round, not bround); total_including_tax = total_excluding_tax + tax_amount.
+      - Dimension SCD2 lookups (city, customer, stock_item, salesperson via dim_employee, picker via dim_employee) use (valid_from, valid_to] (exclusive lower, inclusive upper), ordered by valid_from ASC, COALESCE to 0.
+      - D0 golden has 231,412 rows, lineage_key = 9.
+
+  - name: fact_purchase
+    layer: gold
+    legacy_job: Load Purchase Fact
+    legacy_sources:
+      - wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetPurchaseUpdates.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedPurchaseData.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Fact/Tables/Purchase.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Purchase_Staging.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs:
+      - bronze.purchaseorders
+      - bronze.purchaseorderlines
+      - bronze.stockitems
+      - bronze.packagetypes
+    upstream_units:
+      - dim_supplier
+      - dim_stock_item
+    outputs:
+      - table: gold.fact_purchase
+        golden: outputs/D0/tables/Fact.Purchase.csv
+        keys: [purchase_key]
+    dialect_notes:
+      - INNER JOIN PurchaseOrders -> PurchaseOrderLines -> StockItems -> PackageTypes; lookup timestamp = GREATEST(pol.LastEditedWhen, po.LastEditedWhen).
+      - date_key = CAST(po.OrderDate AS DATE); ordered_quantity = pol.OrderedOuters * si.QuantityPerOuter (INT * INT); is_order_finalized = pol.IsOrderLineFinalized (BOOLEAN, line-level flag).
+      - Dimension SCD2 lookups (supplier, stock_item) use (valid_from, valid_to] (exclusive lower, inclusive upper), ordered by valid_from ASC, COALESCE to 0.
+      - D0 golden has 8,367 rows, lineage_key = 10.
+
+  - name: fact_sale
+    layer: gold
+    legacy_job: Load Sale Fact
+    legacy_sources:
+      - wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetSaleUpdates.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedSaleData.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Fact/Tables/Sale.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Sale_Staging.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs:
+      - bronze.invoices
+      - bronze.invoicelines
+      - bronze.stockitems
+      - bronze.packagetypes
+      - bronze.customers
+    upstream_units:
+      - dim_city
+      - dim_customer
+      - dim_stock_item
+      - dim_employee
+    outputs:
+      - table: gold.fact_sale
+        golden: outputs/D0/tables/Fact.Sale.csv
+        keys: [sale_key]
+    dialect_notes:
+      - INNER JOIN Invoices -> InvoiceLines -> StockItems -> PackageTypes -> Customers (c on CustomerID) -> Customers (bt on BillToCustomerID); ordered by InvoiceID, InvoiceLineID.
+      - invoice_date_key = CAST(i.InvoiceDate AS DATE); delivery_date_key = CAST(i.ConfirmedDeliveryTime AS DATE) (NULL if undelivered).
+      - Exact decimal arithmetic: total_excluding_tax = il.ExtendedPrice - il.TaxAmount; tax_amount = il.TaxAmount; profit = il.LineProfit; total_including_tax = il.ExtendedPrice.
+      - Dry/chiller split: total_dry_items = CASE WHEN NOT si.IsChillerStock THEN il.Quantity ELSE 0 END; total_chiller_items = CASE WHEN si.IsChillerStock THEN il.Quantity ELSE 0 END.
+      - Dimension SCD2 lookups (city via c.DeliveryCityID, customer, bill_to_customer, stock_item, salesperson via dim_employee) use lookup timestamp GREATEST(il.LastEditedWhen, i.LastEditedWhen) on (valid_from, valid_to] (exclusive lower, inclusive upper), ordered by valid_from ASC, COALESCE to 0.
+      - D0 golden has 228,265 rows, lineage_key = 11.
+
+  - name: fact_stock_holding
+    layer: gold
+    legacy_job: Load Stock Holding Fact
+    legacy_sources:
+      - wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetStockHoldingUpdates.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedStockHoldingData.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Fact/Tables/Stock Holding.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/StockHolding_Staging.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs:
+      - bronze.stockitemholdings
+    upstream_units:
+      - dim_stock_item
+    outputs:
+      - table: gold.fact_stock_holding
+        golden: outputs/D0/tables/Fact.Stock_Holding.csv
+        keys: [stock_holding_key]
+    dialect_notes:
+      - Full snapshot of bronze.stockitemholdings ordered by StockItemID (no cutoff window; TRUNCATE + INSERT semantics; stock_holding_key = ROW_NUMBER() OVER (ORDER BY StockItemID)).
+      - stock_item_key resolves to latest dimension version by valid_to DESC (no point-in-time window), COALESCE to 0.
+      - last_cost_price is DECIMAL(18,2) (preserve fractional cents; do not cast to INT).
+      - D0 golden has 227 rows, stock_holding_key 1..227, lineage_key = 12.
+
+  - name: fact_transaction
+    layer: gold
+    legacy_job: Load Transaction Fact
+    legacy_sources:
+      - wwi-ssdt/wwi-ssdt/Integration/Stored Procedures/GetTransactionUpdates.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Stored Procedures/MigrateStagedTransactionData.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Fact/Tables/Transaction.sql
+      - wwi-dw-ssdt/wwi-dw-ssdt/Integration/Tables/Transaction_Staging.sql
+      - wwi-ssis/wwi-ssis/DailyETLMain.dtsx
+    bronze_inputs:
+      - bronze.customertransactions
+      - bronze.invoices
+      - bronze.suppliertransactions
+    upstream_units:
+      - dim_customer
+      - dim_supplier
+      - dim_transaction_type
+      - dim_payment_method
+    outputs:
+      - table: gold.fact_transaction
+        golden: outputs/D0/tables/Fact.Transaction.csv
+        keys: [transaction_key]
+    dialect_notes:
+      - UNION ALL of two branches: (1) bronze.customertransactions LEFT JOIN bronze.invoices ON InvoiceID (wwi_customer_id = COALESCE(i.CustomerID, ct.CustomerID), wwi_bill_to_customer_id = ct.CustomerID, supplier columns NULL); (2) bronze.suppliertransactions (customer/invoice columns NULL).
+      - date_key = CAST(TransactionDate AS DATE); is_finalized is BOOLEAN; amounts (total_excluding_tax, tax_amount, total_including_tax, outstanding_balance) copied as DECIMAL(18,2).
+      - Dimension SCD2 lookups (customer, bill_to_customer, supplier, transaction_type, payment_method) use LastEditedWhen on (valid_from, valid_to] (exclusive lower, inclusive upper), ordered by valid_from ASC, COALESCE to 0.
+      - D0 golden has 99,585 rows (97,147 customer + 2,438 supplier), lineage_key = 13.
+
+  - name: report_sale_by_day
+    layer: gold
+    legacy_job: Report - Sale By Day
+    legacy_sources:
+      - golden/capture_sqlserver.py
+    bronze_inputs: []
+    upstream_units:
+      - fact_sale
+    outputs:
+      - table: gold.report_sale_by_day
+        golden: outputs/D0/reports/sale-by-day.csv
+        keys: [invoice_date_key]
+    dialect_notes:
+      - Exact aggregation over gold.fact_sale: SELECT invoice_date_key, COUNT(*) AS sale_rows, SUM(total_including_tax) AS total_including_tax FROM gold.fact_sale GROUP BY invoice_date_key ORDER BY invoice_date_key.
+      - No filtering (includes customer_key = 0 rows and credit notes; no zero-filling of missing dates).
+      - sale_rows is BIGINT; total_including_tax is DECIMAL(38,2) (exact sum, no rounding).
+      - D0 golden has 1,069 rows.
+
+  - name: report_customer_history
+    layer: gold
+    legacy_job: Report - Customer History
+    legacy_sources:
+      - golden/capture_sqlserver.py
+    bronze_inputs: []
+    upstream_units:
+      - dim_customer
+    outputs:
+      - table: gold.report_customer_history
+        golden: outputs/D0/reports/customer-history.csv
+        keys: [customer_key]
+    dialect_notes:
+      - Exact projection over gold.dim_customer: SELECT customer_key, wwi_customer_id, customer, valid_from, valid_to FROM gold.dim_customer ORDER BY customer_key.
+      - No filtering (includes customer_key = 0 Unknown member); D0 golden has 403 rows.
+
+out_of_scope:
+  - path: ssis/
+    reason: 205 expanded SSIS packages (00_orchestration..99_maintenance) reference un-deployed etl.*/stg.*/ref.*/work.* procedures and produce no golden outputs.
+  - path: sqlserver/
+    reason: Expanded SQL Server staging, control, reference, aggregate, reporting view (Report.vw_*), and Agent job scripts are not deployed on the live server and produce no golden outputs.
+  - path: oracle/
+    reason: Simulated Oracle ERP (WWIGERP) source DDL/PLSQL/seed scripts have no golden inputs or outputs.
+  - path: power-bi-dashboards/
+    reason: Power BI dashboard files have no golden outputs.
+  - path: wwi-ssasmd/
+    reason: Analysis Services multidimensional cube project has no golden outputs.
+  - path: wwi-app/
+    reason: Sample OLTP web application has no golden outputs.
+  - path: wwi-azure-functions/
+    reason: Sample Azure Functions project has no golden outputs.
