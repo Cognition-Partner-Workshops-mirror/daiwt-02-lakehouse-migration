@@ -260,7 +260,7 @@ units:
       - date_key = CAST(TransactionOccurredWhen AS DATE); quantity = CAST(Quantity AS INT) (decimal(18,3) truncates toward zero).
       - Dimension SCD2 lookups (stock_item, customer, supplier, transaction_type) use TransactionOccurredWhen (NOT LastEditedWhen) against half-open (valid_from, valid_to] (exclusive lower, inclusive upper), ordered by valid_from ASC, COALESCE to 0.
       - NULL CustomerID / SupplierID / InvoiceID / PurchaseOrderID resolve dim keys to 0 and keep wwi_invoice_id / wwi_purchase_order_id NULL.
-      - D0 golden has 236,667 rows, movement_key 1..236667 in StockItemTransactionID order, lineage_key = 8.
+      - D0 golden has 236,667 rows, lineage_key = 8. Surrogate movement_key is NOT assigned in StockItemTransactionID order (only 74 of 236,667 rows match ROW_NUMBER() OVER (ORDER BY StockItemTransactionID); SQL Server MERGE assigned IDENTITY values in scan order, e.g. StockItemTransactionID 9303 has movement_key 75). Offline parity compares movement_key strictly, so preserve the D0 key mapping rather than synthesizing keys by StockItemTransactionID.
 
   - name: fact_order
     layer: gold
