@@ -1,0 +1,8 @@
+name: dim_supplier
+layer: gold
+sql:
+  - load.sql
+outputs:
+  - table: gold.dim_supplier
+    golden: outputs/D0/tables/Dimension.Supplier.csv
+    keys: [supplier_key]
