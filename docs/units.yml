@@ -111,7 +111,7 @@ units:
     dialect_notes:
       - Joins Customers (c) INNER JOIN CustomerCategories (cc) INNER JOIN Customers (bt on BillToCustomerID) INNER JOIN People (p on PrimaryContactPersonID) LEFT JOIN BuyingGroups (bg) AS OF change ValidFrom.
       - Buying Group stays NULL when unmapped (no COALESCE to 'N/A'); postal_code maps to c.DeliveryPostalCode.
-      - D0 golden has 403 rows (customer_key 0..402, lineage_key = 2 for non-zero rows): only customers whose SCD2 versions fall within the D0 initial load window are present (CustomerID 1..401 plus key 0 and one SCD2 revision), not all 663 OLTP customers.
+      - D0 golden has 403 rows (customer_key 0..402, lineage_key = 2 for non-zero rows): exactly one row per customer for wwi_customer_id 0 (Unknown), 1..201, and 401..601 (no duplicate/revised rows; OLTP CustomerIDs 202..400 and 602..663 are absent from the D0 baseline).
       - Include Unknown member customer_key = 0 (lineage_key = 0).
 
   - name: dim_employee
