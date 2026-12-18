@@ -38,8 +38,6 @@ def bundle_config(config):
             'sync': {'include': ['.migration/framework/**', 'estate.yml']},
             'variables': {'catalog': {'description': 'Target catalog'},
                           'schema_suffix': {'description': 'Optional isolated schema suffix, e.g. _pilot', 'default': ''},
-                          'validation_unit': {'description': 'Optional single unit to validate against frozen D0 in dev',
-                                              'default': ''},
                           'warehouse_id': {'default': config['warehouse_id']},
                           'golden_path': {'default': config['golden_path']}},
             'targets': targets}
