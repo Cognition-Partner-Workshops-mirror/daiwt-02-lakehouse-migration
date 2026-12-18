@@ -74,7 +74,7 @@ def input_entries(available):
     return inputs
 
 
-def needed(manifest, units, selected, drop, *, include_offline_disabled=False):
+def needed(manifest, units, selected, drop):
     available = entries(manifest, drop)
     by_path = {e['path']: e for e in available}
     by_table = {input_table(e): e for e in input_entries(available)}
@@ -92,7 +92,7 @@ def needed(manifest, units, selected, drop, *, include_offline_disabled=False):
     required = {}
     for name in selected:
         unit = units[name]
-        if unit.get('offline') is False and not include_offline_disabled:
+        if unit.get('offline') is False:
             continue
         own = owned_tables(unit)
         for table in unit['references'] - own:
