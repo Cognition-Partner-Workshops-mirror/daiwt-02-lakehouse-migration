@@ -1,0 +1,8 @@
+name: fact_movement
+layer: gold
+sql:
+  - fact_movement.sql
+outputs:
+  - table: gold.fact_movement
+    golden: outputs/D0/tables/Fact.Movement.csv
+    keys: [movement_key]
